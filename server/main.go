@@ -9,7 +9,7 @@
 // No rooms, ids or IPs are written to the logs.
 //
 // Local run (no HTTPS):        greek-signaling -addr :4444
-// On a server (Let's Encrypt): greek-signaling -domain 1-2-3-4.sslip.io
+// On a server (Let's Encrypt): greek-signaling -domain greek.example.org,1-2-3-4.sslip.io
 package main
 
 import (
@@ -38,7 +38,7 @@ func main() {
 	}
 	var (
 		addr    = flag.String("addr", ":4444", "address for HTTP without TLS (when -domain is not set)")
-		domain  = flag.String("domain", "", "domain for HTTPS via Let's Encrypt; enables ports 80 and 443")
+		domain  = flag.String("domain", "", "domains for HTTPS via Let's Encrypt, comma-separated; enables ports 80 and 443")
 		cache   = flag.String("cache", filepath.Join(stateDir, "certs"), "certificate directory")
 		origins = flag.String("origins", "https://astretartem.github.io", "allowed site origins, comma-separated (localhost is always allowed)")
 		dbPath  = flag.String("db", filepath.Join(stateDir, "data.db"), "SQLite database of encrypted progress copies")
@@ -89,7 +89,7 @@ func main() {
 	} else {
 		m := &autocert.Manager{
 			Prompt:     autocert.AcceptTOS,
-			HostPolicy: autocert.HostWhitelist(*domain),
+			HostPolicy: autocert.HostWhitelist(splitList(*domain)...),
 			Cache:      autocert.DirCache(*cache),
 		}
 		srv.Addr = ":443"
@@ -164,4 +164,15 @@ func maintenance(ctx context.Context, st *store, backupDir string, maxAge time.D
 			run()
 		}
 	}
+}
+
+// splitList splits a comma-separated list, dropping spaces and empty items.
+func splitList(s string) []string {
+	var out []string
+	for _, x := range strings.Split(s, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
 }

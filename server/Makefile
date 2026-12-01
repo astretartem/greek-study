@@ -1,6 +1,6 @@
 # make test    — tests with the race detector
 # make build   — Linux binaries (arm64 for Ampere, amd64 for E2.1.Micro) into bin/
-# make deploy HOST=1.2.3.4 — build, copy to the server and run setup.sh
+# make deploy HOST=1.2.3.4 [DOMAIN=greek.duckdns.org] — build, copy to the server and run setup.sh
 KEY ?= ~/.ssh/oracle_greek
 SSH_USER ?= ubuntu
 
@@ -16,4 +16,4 @@ deploy: test build
 	ssh -i $(KEY) $(SSH_USER)@$(HOST) 'mkdir -p ~/greek-signaling/bin'
 	scp -i $(KEY) setup.sh $(SSH_USER)@$(HOST):~/greek-signaling/
 	scp -i $(KEY) bin/greek-signaling-linux-* $(SSH_USER)@$(HOST):~/greek-signaling/bin/
-	ssh -i $(KEY) $(SSH_USER)@$(HOST) 'sudo bash ~/greek-signaling/setup.sh'
+	ssh -i $(KEY) $(SSH_USER)@$(HOST) 'sudo DOMAIN=$(DOMAIN) bash ~/greek-signaling/setup.sh'

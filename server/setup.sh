@@ -4,7 +4,7 @@
 #
 # On the server, from the folder with setup.sh and bin/:
 #   sudo bash setup.sh                         # domain is derived as <IP>.sslip.io
-#   sudo DOMAIN=sync.example.com bash setup.sh
+#   sudo DOMAIN=greek.duckdns.org bash setup.sh   # several comma-separated; <IP>.sslip.io is always added
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -23,7 +23,8 @@ apt-get install -yq --no-install-recommends curl ca-certificates unattended-upgr
 dpkg-reconfigure -f noninteractive unattended-upgrades
 
 IP=$(curl -fsS https://api.ipify.org)
-DOMAIN=${DOMAIN:-$(echo "$IP" | tr . -).sslip.io}
+SSLIP=$(echo "$IP" | tr . -).sslip.io
+DOMAIN=${DOMAIN:+$DOMAIN,}$SSLIP
 echo "==> External IP: $IP, domain: $DOMAIN"
 
 echo "==> Binary -> /usr/local/bin/greek-signaling"
@@ -74,5 +75,5 @@ netfilter-persistent save
 
 echo
 echo "Done. The certificate is issued on the first request (a few seconds)."
-echo "Check:            curl https://$DOMAIN"
-echo "Address for site: wss://$DOMAIN"
+echo "Check:            curl https://${DOMAIN%%,*}/healthz"
+echo "Address for site: wss://${DOMAIN%%,*}"
