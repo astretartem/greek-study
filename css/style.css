@@ -290,3 +290,6 @@ button.w:hover, button.w:focus-visible { background: var(--blue-soft); color: va
 .sync-qr .qr { width: 180px; height: 180px; background: #fff; border-radius: 12px; padding: 6px; flex: none; }
 .sync-qr .qr svg { width: 100%; height: 100%; display: block; }
 .sync-qr input { width: 100%; font: 13px ui-monospace, monospace; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
+
+.badge.book { background: #e8f5e9; color: #2e7d32; }
+@media (prefers-color-scheme: dark) { .badge.book { background: #1b3a24; color: #7fd68a; } }

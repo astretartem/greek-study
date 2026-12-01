@@ -59,17 +59,29 @@
   const EXAM = window.EXAM_DATA || {};
   window.VERBS.forEach((v) => { const e = EXAM["verbs:" + v.v]; if (e) { v.ex = e.ex; if (e.lvl) v.lvl = e.lvl; } });
   window.VOCAB.forEach((it) => { const e = EXAM[it.id]; if (e) { it.ex = e.ex; it.exN = e.n; if (e.lvl) it.lvl = e.lvl; } });
-  const VERB_ITEMS = window.VERBS.map((v) => ({ id: "verbs:" + v.v, kind: "verbs", topic: "Глаголы", gr: v.v, ru: v.ru, lvl: v.lvl, word: v.v, verb: v, ex: v.ex }));
+  const VERB_ITEMS = window.VERBS.map((v) => ({ id: "verbs:" + v.v, kind: "verbs", topic: "Глаголы", gr: v.v, ru: v.ru, lvl: v.lvl, word: v.v, verb: v, ex: v.ex, book: v.book }));
   const ALL = VERB_ITEMS.concat(window.VOCAB);
   const DECKS = [
     { id: "all", name: "Все слова" },
+    { id: "book", name: "📖 Учебник Ελληνικά Α΄" },
     { id: "verbs", name: "Глаголы" },
     { id: "nouns", name: "Существительные" },
     { id: "adjectives", name: "Прилагательные" },
     { id: "words", name: "Наречия, связки, числа" },
     { id: "phrases", name: "Фразы" },
   ];
-  const items = (deck = "all", topic = "", examOnly = false) => ALL.filter((i) => lvlOk(i.lvl) && (deck === "all" || i.kind === deck) && (!topic || i.topic === topic) && (!examOnly || i.ex));
+  // Набор «Учебник»: слова из data-book.js (i.book — список тем учебника, где слово встречается)
+  const inDeck = (i, deck) => deck === "all" || (deck === "book" ? !!i.book : i.kind === deck);
+  const inTopic = (i, deck, topic) => !topic || (deck === "book" ? !!i.book && i.book.includes(topic) : i.topic === topic);
+  const items = (deck = "all", topic = "", examOnly = false) => ALL.filter((i) => lvlOk(i.lvl) && inDeck(i, deck) && inTopic(i, deck, topic) && (!examOnly || i.ex));
+  const BOOK_TOPICS = ((window.BOOK && window.BOOK.topics) || []).map((b) => b.t);
+  const bookBadge = (o) => (o && o.book ? `<span class="badge book" title="Учебник Ελληνικά Α΄: ${esc(o.book.join(" · "))}">📖</span> ` : "");
+  // Название типа глагола + как он называется в учебнике Ελληνικά Α΄
+  const BOOK_TYPE = { A: "Τύπος Α", B1: "Τύπος Β1", B2: "Τύπος Β2", M: "Τύπος Γ1", MA: "Τύπος Γ2" };
+  const typeName = (v) => {
+    const t = BOOK_TYPE[v.p] || (v.p === "X" && /(άω|έω|ώω|ούω|αίω)$/.test(v.v) ? "Τύπος ΑΒ" : "");
+    return GR.TYPE_NAMES[v.p] + (t ? ` · ${t}` : "");
+  };
   const REAL_WORDS = new Set(ALL.flatMap((i) => (i.kind === "nouns" ? i.gr.split("/").map((x) => x.split(" ").slice(1).join(" ")) : i.gr.split("/").map((x) => x.split(" ")[0]))));
   const GENDER_NAME = { м: "мужской род", ж: "женский род", ср: "средний род" };
   const GENDER_CLS = { м: "m", ж: "f", ср: "n" };
@@ -263,6 +275,7 @@
       </div>
       <div class="grid">
         <a class="card tile" href="#cards"><div class="ico">🃏</div><h3>Карточки</h3><p>${due ? due + " к повторению · " : ""}интервальное повторение слов, глаголов и фраз</p></a>
+        <a class="card tile" href="#cards/book"><div class="ico">📖</div><h3>Учебник Ελληνικά Α΄</h3><p>${items("book").length} слов и фраз по ${BOOK_TOPICS.length} темам учебника — в карточках идут первыми</p></a>
         <a class="card tile" href="#verbs"><div class="ico">🔁</div><h3>Спряжение</h3><p>${verbs} глаголов, времена: ${GR.TENSES.filter((x) => lvlOk(x.lvl)).map((x) => x.gr.split(" ")[0]).join(", ")}</p></a>
         <a class="card tile" href="#spelling/dictation"><div class="ico">🎧</div><h3>Диктант</h3><p>Слушайте и пишите по-гречески</p></a>
         <a class="card tile" href="#spelling/choice"><div class="ico">✍️</div><h3>Правописание</h3><p>ι / η / υ / ει / οι, ο / ω, ε / αι, двойные согласные</p></a>
@@ -350,8 +363,8 @@
     const v = it.verb;
     return `<div class="dict-entry">
       <div class="row"><h2 class="gr" style="margin:0">${esc(v.v)}</h2><button class="speak sm" data-say="${esc(v.v)}">🔊</button>
-        ${v.ex ? `<span class="badge ex">ΚΕΓ</span>` : ""}<span class="badge ${v.lvl}">${v.lvl}</span></div>
-      <p style="margin:4px 0 0">${esc(v.ru)} · <span class="muted">${GR.TYPE_NAMES[v.p]}</span></p>
+        ${bookBadge(v)}${v.ex ? `<span class="badge ex">ΚΕΓ</span>` : ""}<span class="badge ${v.lvl}">${v.lvl}</span></div>
+      <p style="margin:4px 0 0">${esc(v.ru)} · <span class="muted">${typeName(v)}</span></p>
       ${v.note ? `<p class="muted" style="margin:4px 0 0;font-size:14px">${esc(v.note)}</p>` : ""}
       <div class="tables" style="margin-top:12px">${GR.TENSES.map((t) => `<div class="card" style="padding:14px"><h3>${esc(t.ru)} ${t.lvl === "B1" ? `<span class="badge B1">B1</span>` : ""}</h3>
         <div class="grn gr">${esc(t.gr)}</div>${conjTable(v, t.id, -1, mk)}</div>`).join("")}</div></div>`;
@@ -362,7 +375,7 @@
     const kindName = { nouns: "существительное", adjectives: "прилагательное", words: "служебное слово / наречие" }[it.kind] || "";
     return `<div class="dict-entry card" style="padding:16px">
       <div class="row"><span class="gr" style="font-size:1.5rem">${grHTML(it)}</span><button class="speak sm" data-say="${esc(it.gr)}">🔊</button>
-        ${it.ex ? `<span class="badge ex">ΚΕΓ</span>` : ""}<span class="badge ${it.lvl}">${it.lvl}</span></div>
+        ${bookBadge(it)}${it.ex ? `<span class="badge ex">ΚΕΓ</span>` : ""}<span class="badge ${it.lvl}">${it.lvl}</span></div>
       <p style="margin:6px 0 0;font-size:1.1rem">${esc(it.ru)}</p>
       <p class="muted" style="margin:4px 0 0;font-size:14px">${kindName}${it.kind === "nouns" ? " · " + (it.gender ? GENDER_NAME[it.gender] : "множественное число") : ""} · ${esc(it.topic)}
         ${isForm ? `<br>«${esc(token)}» — форма этого слова` : ""}</p></div>`;
@@ -466,7 +479,8 @@
   const hasMorph = (k) => { const { d, b, f } = morphIndex(); k = formKey(k); return d.has(k) || b.has(k) || f.has(k); };
 
   /* ================= Карточки ================= */
-  views.cards = (root) => {
+  views.cards = (root, sub) => {
+    if (sub === "book") { UI.deck = "book"; UI.topic = ""; saveUI(); history.replaceState(null, "", "#cards"); }
     const bar = h(`<div class="toolbar">
       <label>Набор <select id="deck">${DECKS.map((d) => `<option value="${d.id}">${d.name}</option>`).join("")}</select></label>
       <label id="topicWrap">Тема <select id="topic"></select></label>
@@ -486,7 +500,7 @@
     const deckSel = $("#deck", bar), topicSel = $("#topic", bar);
     deckSel.value = UI.deck; $("#dir", bar).value = UI.dir; $("#mode", bar).value = UI.mode;
     function fillTopics() {
-      const topics = [...new Set(items(UI.deck).map((i) => i.topic))];
+      const topics = UI.deck === "book" ? BOOK_TOPICS.filter((t) => items("book", t).length) : [...new Set(items(UI.deck).map((i) => i.topic))];
       topicSel.innerHTML = `<option value="">Все темы</option>` + topics.map((t) => `<option>${esc(t)}</option>`).join("");
       if (!topics.includes(UI.topic)) UI.topic = "";
       topicSel.value = UI.topic;
@@ -508,7 +522,8 @@
       if (UI.mode === "all" || forceAll) queue = shuffle(pool);
       else {
         const due = pool.filter(isDue).sort((a, b) => P[a.id].due - P[b.id].due);
-        const fresh = shuffle(pool.filter((i) => !P[i.id])).slice(0, S.newPerSession);
+        const freshAll = pool.filter((i) => !P[i.id]);
+        const fresh = shuffle(freshAll.filter((i) => i.book)).concat(shuffle(freshAll.filter((i) => !i.book))).slice(0, S.newPerSession);
         queue = shuffle(due).concat(fresh);
       }
       queue = queue.map((it) => ({ it, dir: UI.dir === "mix" ? (Math.random() < 0.5 ? "gr-ru" : "ru-gr") : UI.dir }));
@@ -533,7 +548,7 @@
         const pp = GR.principalParts(it.verb);
         return `<div class="parts">${pp.map((x) => `<span>${esc(x)}</span>`).join("")}</div>
           <button class="btn small" data-verbdict style="margin-top:10px">📖 Все времена и лица</button>${hasMorph(it.verb.v) ? ` <button class="btn small" data-morphdict style="margin-top:10px">🧩 Однокоренные</button>` : ""}
-          <div class="sub" style="font-size:13px">${GR.TYPE_NAMES[it.verb.p]}${it.verb.note ? " · " + esc(it.verb.note) : ""}</div>`;
+          <div class="sub" style="font-size:13px">${typeName(it.verb)}${it.verb.note ? " · " + esc(it.verb.note) : ""}</div>`;
       }
       const mb = hasMorph(it.word || it.gr) ? `<button class="btn small" data-morphdict style="margin-top:10px">🧩 Состав и однокоренные</button>` : "";
       if (it.kind === "nouns") return `<div class="sub ${gcls(it)}" style="font-size:14px">${it.gender ? GENDER_NAME[it.gender] : "множественное число"}</div>${mb}`;
@@ -549,7 +564,8 @@
         ? `<div class="main gr phrase">${clickableGreek(it.gr)}</div><div class="sub" style="font-size:13px">нажмите на слово — откроется словарь</div>`
         : `<div class="main gr">${grHTML(it)}</div>`;
       const ruSide = `<div class="main">${esc(it.ru)}</div>`;
-      const meta = `<div class="meta"><span>${esc(it.topic)}</span><span>${it.ex ? `<span class="badge ex" title="Встречается в образцах экзаменов ΚΕΓ (${it.ex})">ΚΕΓ</span> ` : ""}<span class="badge ${it.lvl}">${it.lvl}</span></span></div>`;
+      const topicName = UI.deck === "book" && it.book ? (UI.topic || it.book[0]) : it.topic;
+      const meta = `<div class="meta"><span>${esc(topicName)}</span><span>${bookBadge(it)}${it.ex ? `<span class="badge ex" title="Встречается в образцах экзаменов ΚΕΓ (${it.ex})">ΚΕΓ</span> ` : ""}<span class="badge ${it.lvl}">${it.lvl}</span></span></div>`;
       const speakBtn = `<button class="speak" data-say title="Произнести (S)">🔊</button>`;
       const front = dir === "gr-ru" ? grSide + speakBtn : ruSide + `<div class="sub">как это по-гречески?</div>`;
       const back = dir === "gr-ru"
@@ -629,6 +645,7 @@
   const levelTenses = () => GR.TENSES.filter((t) => lvlOk(t.lvl));
   const GROUPS = [
     { id: "all", name: "Все глаголы", f: () => true },
+    { id: "book", name: "📖 Из учебника Ελληνικά Α΄", f: (v) => !!v.book },
     { id: "irr", name: "Неправильные", f: (v) => v.p === "X" || !!v.futF || !!v.aorF },
     { id: "A", name: "Группа A (-ω)", f: (v) => v.p === "A" },
     { id: "B", name: "Группы B1/B2 (-άω, -ώ)", f: (v) => v.p === "B1" || v.p === "B2" },
@@ -821,7 +838,7 @@
           <div class="card"><div class="row">
             <h1 class="gr" style="margin:0">${esc(v.v)}</h1><button class="speak sm" data-say="${esc(v.v)}">🔊</button>
             <span class="badge ${v.lvl}">${v.lvl}</span></div>
-            <p style="margin:6px 0 0">${esc(v.ru)} · <span class="muted">${GR.TYPE_NAMES[v.p]}</span></p>
+            <p style="margin:6px 0 0">${esc(v.ru)} · <span class="muted">${typeName(v)}</span></p>
             ${v.note ? `<p class="muted" style="margin:6px 0 0">${esc(v.note)}</p>` : ""}
             <p class="muted" style="margin:6px 0 0;font-size:13px">Нажмите на форму, чтобы услышать её.</p></div>
           <div class="tables">${levelTenses().map((t) => `<div class="card"><h3>${esc(t.ru)}</h3><div class="grn gr">${esc(t.gr)}</div>${conjTable(v, t.id)}</div>`).join("")}</div>
