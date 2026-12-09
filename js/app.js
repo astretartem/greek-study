@@ -17,11 +17,12 @@
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* приватный режим */ } },
   };
 
-  const S = Object.assign({ level: "A2", strict: true, latin: true, autoSpeak: false, rate: 0.9, newPerSession: 20 }, store.get("gr.settings", {}));
+  const S = Object.assign({ level: "A2", strict: true, latin: true, autoSpeak: false, rate: 0.9, newPerSession: 20, stats: true }, store.get("gr.settings", {}));
   const UI = Object.assign({ deck: "all", topic: "", dir: "gr-ru", mode: "srs", spellTab: "dictation", spellDeck: "all", verbTab: "trainer", tenses: null, group: "all", examOnly: false }, store.get("gr.ui", {}));
   let P = store.get("gr.progress", {});
   // Счётчики ответов хранятся отдельно для каждого устройства и при синхронизации складываются,
   // поэтому ответы, данные на двух устройствах в один день, не теряются.
+  const NEW_DEVICE = !store.get("gr.device", null);
   const DEV = store.get("gr.device", null) || (() => { const id = Math.random().toString(36).slice(2, 10) + Date.now().toString(36); store.set("gr.device", id); return id; })();
   let LOGS = store.get("gr.logs", null) || { [DEV]: store.get("gr.log", {}) };
   const sumLogs = (L) => {
@@ -42,7 +43,30 @@
   let CLOUD = null; // зашифрованная копия на сервере (js/sync.js)
   const syncSend = (obj) => { if (SYNC) SYNC.broadcast(obj); if (CLOUD) CLOUD.markDirty(); };
 
+  /* ================= Анонимная статистика ================= */
+  // На сервер уходят только суммы счётчиков вида «visit»: 1, «view:cards»: 3, «ans:verbs»: 12.
+  // Ни id устройства, ни имён, ни слов, ни cookie. Сервер складывает их в общие дневные итоги.
+  // Отключается в настройках. Локально (http, file) ничего не отправляется.
+  const STATS = (() => {
+    const url = window.GSync && GSync.statsURL;
+    const on = () => S.stats && !!url && location.protocol === "https:" && "sendBeacon" in navigator;
+    let q = store.get("gr.statsq", {});
+    const add = (k, n = 1) => { if (!on()) return; q[k] = Math.min(500, (q[k] || 0) + n); store.set("gr.statsq", q); };
+    const flush = () => {
+      if (!on() || !Object.keys(q).length) return;
+      let sent = false;
+      try { sent = navigator.sendBeacon(url, JSON.stringify({ c: q })); } catch (e) { /* нет сети */ }
+      if (sent) { q = {}; store.set("gr.statsq", q); }
+    };
+    const clear = () => { q = {}; store.set("gr.statsq", q); };
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
+    window.addEventListener("pagehide", flush);
+    setInterval(flush, 5 * 60e3);
+    return { add, flush, clear };
+  })();
+
   function logAnswer(ok, kind) {
+    STATS.add("ans:" + kind); if (ok) STATS.add("ok:" + kind);
     const t = dayKey();
     const mine = LOGS[DEV] || (LOGS[DEV] = {});
     const e = mine[t] || (mine[t] = { n: 0, ok: 0 });
@@ -214,10 +238,12 @@
     const [name, sub] = (location.hash.slice(1) || "home").split("/");
     keyHandler = null;
     const dd = $("#dict"); if (dd && dd.open) dd.close();
+    if (dlg.open) dlg.close();
     if (hasTTS) speechSynthesis.cancel();
     $$("#nav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#" + name));
     $$(".level button").forEach((b) => b.classList.toggle("on", b.dataset.level === S.level));
     app.innerHTML = "";
+    STATS.add("view:" + (views[name] ? name : "home"));
     (views[name] || views.home)(app, sub);
   }
   window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
@@ -233,13 +259,14 @@
   $("#settingsBtn").addEventListener("click", () => {
     const f = $("form", dlg);
     f.strict.checked = S.strict; f.latin.checked = S.latin; f.autoSpeak.checked = S.autoSpeak;
-    f.rate.value = S.rate; f.newPerSession.value = S.newPerSession;
+    f.rate.value = S.rate; f.newPerSession.value = S.newPerSession; f.stats.checked = S.stats;
     dlg.showModal();
   });
   dlg.addEventListener("close", () => {
     const f = $("form", dlg);
     S.strict = f.strict.checked; S.latin = f.latin.checked; S.autoSpeak = f.autoSpeak.checked;
     S.rate = Number(f.rate.value); S.newPerSession = Math.max(5, Number(f.newPerSession.value) || 20);
+    S.stats = f.stats.checked; if (!S.stats) STATS.clear();
     saveS();
   });
 
@@ -1566,6 +1593,69 @@
       P = {}; LOGS = {}; saveP(); saveLog(); toast("Прогресс сброшен"); route();
     });
     root.appendChild(el);
+  };
+
+  // Раз в день: «устройство заходило сегодня» (без id), уровень, телефон или компьютер, синхронизация.
+  if (store.get("gr.statsday", "") !== dayKey()) {
+    store.set("gr.statsday", dayKey());
+    STATS.add("visit");
+    if (NEW_DEVICE) STATS.add("visit:new");
+    STATS.add("level:" + S.level.toLowerCase());
+    STATS.add(matchMedia("(pointer: coarse)").matches ? "device:mobile" : "device:desktop");
+    if (SY.cfg) STATS.add("sync:on");
+  }
+
+  /* ================= Статистика сайта (общая, анонимная) ================= */
+  const SECTION_NAMES = { home: "Главная", cards: "Карточки", verbs: "Глаголы", spelling: "Правописание", gender: "Род существительных",
+    morph: "Словообразование", grammar: "Справочник", stats: "Прогресс", site: "Статистика сайта" };
+  views.site = (root) => {
+    const el = h(`<div class="stack">
+      <h1>Статистика сайта</h1>
+      <p class="muted" style="margin-top:0">Общие числа по всем, кто занимается на сайте, за 30 дней. Сервер получает только суммы счётчиков
+        (заход за день, открытый раздел, число ответов) и хранит их как итоги по дням. Ни имён, ни id устройств, ни IP, ни cookie, ни ваших слов и ответов там нет.
+        Отключить отправку можно в настройках ⚙︎.</p>
+      <div data-site class="muted">Загрузка…</div></div>`);
+    root.appendChild(el);
+    const box = $("[data-site]", el);
+    if (!window.GSync) { box.textContent = "Статистика недоступна."; return; }
+    fetch(GSync.statsURL + "?days=30").then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }).then((data) => {
+      const days = [];
+      const d0 = new Date(data.from + "T00:00:00Z");
+      for (let i = 0; i < 30; i++) { const d = new Date(d0.getTime() + i * DAY); const k = d.toISOString().slice(0, 10); days.push({ k, c: (data.days || {})[k] || {} }); }
+      const sum = (key) => days.reduce((a, d) => a + (d.c[key] || 0), 0);
+      const fmt = (n) => n.toLocaleString("ru-RU");
+      const today = days[days.length - 1].c;
+      const ans = Object.keys(SECTION_NAMES).reduce((a, k) => a + sum("ans:" + k), 0);
+      const ok = Object.keys(SECTION_NAMES).reduce((a, k) => a + sum("ok:" + k), 0);
+      const vmax = Math.max(...days.map((d) => d.c.visit || 0), 1);
+      const dlabel = (k) => { const [, m, dd] = k.split("-"); return `${Number(dd)}.${m}`; };
+      const rows = Object.entries(SECTION_NAMES).map(([k, name]) => {
+        const v = sum("view:" + k), a = sum("ans:" + k), o = sum("ok:" + k);
+        return v || a ? `<tr><td>${name}</td><td>${v ? fmt(v) : "—"}</td><td>${a ? fmt(a) : "—"}</td><td>${a ? Math.round((o / a) * 100) + "%" : "—"}</td></tr>` : "";
+      }).join("");
+      const share = (a, b, la, lb) => { const t = a + b; return t ? `${la} ${Math.round((a / t) * 100)}% · ${lb} ${Math.round((b / t) * 100)}%` : "—"; };
+      box.className = "stack";
+      box.innerHTML = `
+        <div class="kpis">
+          <div class="kpi"><b>${fmt(today.visit || 0)}</b><span>устройств сегодня</span></div>
+          <div class="kpi"><b>${fmt(sum("visit"))}</b><span>заходов за 30 дней (устройство × день)</span></div>
+          <div class="kpi"><b>${fmt(sum("visit:new"))}</b><span>новых устройств</span></div>
+          <div class="kpi"><b>${fmt(ans)}</b><span>ответов в упражнениях</span></div>
+          <div class="kpi"><b>${ans ? Math.round((ok / ans) * 100) + "%" : "—"}</b><span>верных ответов</span></div>
+        </div>
+        <div class="card"><h2>Устройств в день</h2>
+          <div class="daybars" role="img" aria-label="Число устройств по дням за 30 дней">${days.map((d) => `<div title="${dlabel(d.k)}: ${d.c.visit || 0}" style="height:${((d.c.visit || 0) / vmax) * 100}%${d.c.visit ? "" : ";background:var(--surface-2)"}"></div>`).join("")}</div>
+          <div class="daybar-axis"><span>${dlabel(days[0].k)}</span><span>макс. ${fmt(vmax)}</span><span>${dlabel(days[days.length - 1].k)}</span></div></div>
+        <div class="card"><h2>Разделы</h2>
+          <table class="ref"><tr><th>Раздел</th><th>Открытий</th><th>Ответов</th><th>Верно</th></tr>${rows || `<tr><td colspan="4" class="muted">Пока нет данных</td></tr>`}</table></div>
+        <div class="card"><h2>Кто занимается</h2>
+          <table class="ref">
+            <tr><td>Устройство</td><td>${share(sum("device:mobile"), sum("device:desktop"), "телефон", "компьютер")}</td></tr>
+            <tr><td>Уровень</td><td>${share(sum("level:a2"), sum("level:b1"), "A2", "B1")}</td></tr>
+            <tr><td>С синхронизацией</td><td>${sum("visit") ? Math.round((sum("sync:on") / sum("visit")) * 100) + "% заходов" : "—"}</td></tr>
+          </table></div>
+        <p class="muted" style="font-size:13px">Дни считаются по UTC. «Заход» засчитывается одному браузеру не чаще раза в день.</p>`;
+    }).catch(() => { box.textContent = "Не удалось загрузить статистику. Попробуйте позже."; });
   };
 
   startSync();

@@ -328,6 +328,7 @@
     start,
     cloud,
     newSecret: () => b64u.enc(rand(16)),
+    statsURL: SIGNAL_URL.replace(/^wss:/, "https:").replace(/^ws:/, "http:") + "/v1/stats",
     supported: () => "RTCPeerConnection" in window && "WebSocket" in window && !!(window.crypto && crypto.subtle),
   };
 })();
