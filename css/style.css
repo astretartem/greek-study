@@ -136,6 +136,10 @@ select, input[type=number] {
 .face .meta { position: absolute; top: 14px; left: 16px; right: 16px; display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
 .face .parts { margin-top: 14px; font-family: var(--greek); font-size: 1.15rem; display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .face .parts span { background: var(--surface-2); padding: 3px 10px; border-radius: 8px; }
+.face .colloc-ex { margin-top: 16px; padding: 10px 14px; border-radius: 10px; background: var(--surface-2); font-size: 1.05rem; line-height: 1.5; text-align: left; max-width: 520px; margin-left: auto; margin-right: auto; }
+.face .colloc-ex .gr { font-size: 1.15rem; }
+.face .colloc-ex .speak.sm { vertical-align: middle; margin-left: 4px; }
+.face .colloc-ex .muted { margin-top: 4px; }
 .speak { border: 0; background: var(--blue-soft); color: var(--blue); width: 40px; height: 40px; border-radius: 50%; cursor: pointer; font-size: 18px; margin-top: 14px; }
 .speak.sm { width: 30px; height: 30px; font-size: 14px; margin: 0; }
 .grade { display: flex; gap: 10px; justify-content: center; margin-top: 18px; flex-wrap: wrap; }
