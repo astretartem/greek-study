@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 )
@@ -11,10 +12,23 @@ import (
 // clientIP returns the key that per-client limits are counted by: an IPv4 address as is,
 // an IPv6 address by its /64 network. One home or one VPS usually owns a whole /64
 // (2^64 addresses), so counting single IPv6 addresses would make every limit useless.
+// Behind a reverse proxy on the same host (Caddy), the connection comes from loopback and
+// the client's address is the last entry of X-Forwarded-For, the one the proxy added.
+// Remote callers cannot spoof it: the header is only read for loopback connections.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
+	}
+	if a, err := netip.ParseAddr(host); err == nil && a.Unmap().IsLoopback() {
+		if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
+			hops := strings.Split(xff[len(xff)-1], ",")
+			if last := strings.TrimSpace(hops[len(hops)-1]); last != "" {
+				if _, err := netip.ParseAddr(last); err == nil {
+					host = last
+				}
+			}
+		}
 	}
 	return ipKey(host)
 }
