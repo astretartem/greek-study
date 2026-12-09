@@ -1034,6 +1034,8 @@
         });
         $(".feedback", el).innerHTML = `<div class="msg ${ok ? "ok" : "bad"}">${ok ? "Верно! ✓" : "Неверно"}</div>
           ${ok ? "" : `<div class="correct">${GR.diffHTML(o, correct)}</div>`}
+          <div class="correct">${grHTML(it)} <button class="speak sm" data-say="${esc(it.gr)}">🔊</button></div>
+          <div class="translation">${esc(it.ru)}</div>
           <button class="btn primary" data-next style="margin-top:10px">Дальше <kbd>⏎</kbd></button>`;
         $("[data-next]", el).addEventListener("click", show);
         speak(it.gr);
@@ -1064,6 +1066,7 @@
         if (!ok) b.classList.add("bad");
         $(".feedback", el).innerHTML = `<div class="msg ${ok ? "ok" : "bad"}">${ok ? "Верно! ✓" : "Неверно"}</div>
           <div class="correct">${grHTML(it)} <button class="speak sm" data-say="${esc(it.gr)}">🔊</button></div>
+          <div class="translation">${esc(it.ru)}</div>
           <button class="btn primary" data-next style="margin-top:10px">Дальше <kbd>⏎</kbd></button>`;
         $("[data-next]", el).addEventListener("click", show);
         speak(it.gr);
@@ -1090,6 +1093,7 @@
         $$("[data-g]", el).forEach((b) => { b.disabled = true; if (b.dataset.g === it.gender) b.classList.add("ok"); else if (b.dataset.g === g) b.classList.add("bad"); });
         $(".feedback", el).innerHTML = `<div class="msg ${ok ? "ok" : "bad"}">${ok ? "Верно! ✓" : "Неверно"}</div>
           <div class="correct">${grHTML(it)} <button class="speak sm" data-say="${esc(it.gr)}">🔊</button></div>
+          <div class="translation">${esc(it.ru)}</div>
           <p class="muted">${genderHint(it)}</p>
           <button class="btn primary" data-next>Дальше <kbd>⏎</kbd></button>`;
         $("[data-next]", el).addEventListener("click", show);
