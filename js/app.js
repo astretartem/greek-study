@@ -272,7 +272,6 @@
         <div class="kpi"><b>${fresh}</b><span>новых карточек</span></div>
         <div class="kpi"><b>${learned}</b><span>выучено</span></div>
         <div class="kpi"><b>${t.n ? Math.round((t.ok / t.n) * 100) + "%" : "—"}</b><span>точность сегодня (${t.n})</span></div>
-        <div class="kpi"><b>${streak()}</b><span>дней подряд</span></div>
       </div>
       <div class="grid">
         <a class="card tile" href="#cards"><div class="ico">🃏</div><h3>Карточки</h3><p>${due ? due + " к повторению · " : ""}интервальное повторение слов, глаголов и фраз</p></a>
