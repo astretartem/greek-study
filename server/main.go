@@ -44,6 +44,7 @@ func main() {
 		origins = flag.String("origins", "https://astretartem.github.io", "allowed site origins, comma-separated (localhost is always allowed)")
 		dbPath  = flag.String("db", filepath.Join(stateDir, "data.db"), "SQLite database of encrypted progress copies")
 		maxBlob = flag.Int("max-blobs", 100000, "maximum number of stored copies")
+		maxMB   = flag.Int64("max-db-mb", 1024, "maximum total size of stored copies, MB")
 		keep    = flag.Int("keep-days", 365, "delete copies not updated for this many days")
 	)
 	flag.Parse()
@@ -54,11 +55,12 @@ func main() {
 		log.Fatalf("db: %v", err)
 	}
 	defer st.Close()
+	st.maxBytes = *maxMB << 20
 
 	h := newHub(allow)
 	mux := http.NewServeMux()
-	mux.Handle("/v1/blob/", &blobAPI{st: st, allow: allow, lim: newLimiter(ratePerMin, rateBurst)})
-	mux.Handle("/v1/stats", &statsAPI{st: st, allow: allow, lim: newLimiter(ratePerMin, rateBurst), now: time.Now})
+	mux.Handle("/v1/blob/", &blobAPI{st: st, allow: allow, lim: newLimiter(ratePerMin, rateBurst), creates: newPerDay[int](createTrackedKeys)})
+	mux.Handle("/v1/stats", &statsAPI{st: st, allow: allow, lim: newLimiter(ratePerMin, rateBurst), budget: newStatsBudget(), now: time.Now})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		conns, rooms := h.stats()
 		blobs, _ := st.count(r.Context())

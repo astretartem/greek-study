@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -112,6 +113,32 @@ func TestStorageFull(t *testing.T) {
 	expect(t, do(t, "PUT", srv.URL+"/v1/blob/"+strings.Repeat("00", 32), testToken, `"0"`, []byte("b")), 507)
 }
 
+func TestStorageBytesLimit(t *testing.T) {
+	st, srv := newTestAPI(t, 10)
+	st.maxBytes = 100
+	url := srv.URL + "/v1/blob/" + testID
+	expect(t, do(t, "PUT", url, testToken, `"0"`, make([]byte, 60)), 200)
+	expect(t, do(t, "PUT", url, testToken, `"1"`, make([]byte, 100)), 200) // replacing a copy counts only the growth
+	expect(t, do(t, "PUT", srv.URL+"/v1/blob/"+strings.Repeat("00", 32), testToken, `"0"`, []byte("b")), 507)
+	expect(t, do(t, "PUT", url, testToken, `"2"`, make([]byte, 40)), 200) // shrinking is always allowed
+}
+
+func TestNewCopiesPerClientLimit(t *testing.T) {
+	st, err := openStore(filepath.Join(t.TempDir(), "d.db"), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv := httptest.NewServer(&blobAPI{st: st, allow: originChecker(site), lim: newLimiter(6000, 1000), creates: newPerDay[int](10)})
+	defer srv.Close()
+	for i := 0; i < newBlobsPerIPDay; i++ {
+		expect(t, do(t, "PUT", srv.URL+"/v1/blob/"+fmt.Sprintf("%064x", i), testToken, `"0"`, []byte("x")), 200)
+	}
+	expect(t, do(t, "PUT", srv.URL+"/v1/blob/"+fmt.Sprintf("%064x", 999), testToken, `"0"`, []byte("x")), 429)
+	// updating an existing copy is not limited
+	expect(t, do(t, "PUT", srv.URL+"/v1/blob/"+fmt.Sprintf("%064x", 0), testToken, `"1"`, []byte("y")), 200)
+}
+
 func TestCORS(t *testing.T) {
 	_, srv := newTestAPI(t, 10)
 	req, _ := http.NewRequest("OPTIONS", srv.URL+"/v1/blob/"+testID, nil)
@@ -162,7 +189,7 @@ func TestPruneAndBackup(t *testing.T) {
 	}
 	defer st.Close()
 	ctx := context.Background()
-	if _, err := st.put(ctx, testID, []byte("tok"), 0, []byte("x")); err != nil {
+	if _, err := st.put(ctx, testID, []byte("tok"), 0, []byte("x"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if n, _ := st.prune(ctx, time.Hour); n != 0 {

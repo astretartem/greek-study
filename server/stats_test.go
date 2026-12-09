@@ -94,25 +94,65 @@ func TestStatsRejects(t *testing.T) {
 }
 
 func TestStatsKeyLimitPerDay(t *testing.T) {
-	st, srv := newStatsAPI(t, time.Now())
-	for i := 0; i < statsKeysPerDay+50; i += 25 {
-		var parts []string
-		for j := 0; j < 25; j++ {
-			parts = append(parts, fmt.Sprintf(`"k%d":1`, i+j))
-		}
-		postStats(t, srv.URL, site, `{"c":{`+strings.Join(parts, ",")+`}}`)
+	st, _ := newStatsAPI(t, time.Now())
+	ctx := t.Context()
+	day := "2026-12-09"
+	for i := 0; i < statsKeysPerDay+50; i++ {
+		st.statsAdd(ctx, day, map[string]int{fmt.Sprintf("k%d", i): 1})
 	}
 	var n int
 	st.db.QueryRow(`SELECT COUNT(*) FROM stats`).Scan(&n)
 	if n != statsKeysPerDay {
 		t.Fatalf("keys: %d, want %d", n, statsKeysPerDay)
 	}
-	// existing counters still grow after the limit
-	postStats(t, srv.URL, site, `{"c":{"k0":4}}`)
-	for d, m := range getStats(t, srv.URL) {
-		if m["k0"] != 5 {
-			t.Fatalf("%s k0=%d", d, m["k0"])
-		}
+}
+
+func TestStatsUnknownCountersIgnored(t *testing.T) {
+	_, srv := newStatsAPI(t, time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
+	if c := postStats(t, srv.URL, site, `{"c":{"visit":1,"spam:x":5,"view:nosuch":3}}`); c != 204 {
+		t.Fatalf("post: %d", c)
+	}
+	d := getStats(t, srv.URL)["2026-12-09"]
+	if len(d) != 1 || d["visit"] != 1 {
+		t.Fatalf("got %v", d)
+	}
+	if c := postStats(t, srv.URL, site, `{"c":{"spam":5}}`); c != 204 {
+		t.Fatalf("a report of unknown counters only: %d", c)
+	}
+}
+
+func TestStatsPerReportCaps(t *testing.T) {
+	_, srv := newStatsAPI(t, time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
+	postStats(t, srv.URL, site, `{"c":{"visit":500,"ans:verbs":10,"ok:verbs":30,"ok:cards":4}}`)
+	d := getStats(t, srv.URL)["2026-12-09"]
+	if d["visit"] != int64(kindDaily.perReport) || d["ans:verbs"] != 10 || d["ok:verbs"] != 10 || d["ok:cards"] != 0 {
+		t.Fatalf("got %v", d)
+	}
+}
+
+func TestStatsPerClientDailyCap(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	st, err := openStore(filepath.Join(t.TempDir(), "data.db"), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	budget := newStatsBudget()
+	budget.now = func() time.Time { return now }
+	srv := httptest.NewServer(&statsAPI{st: st, allow: originChecker(site), lim: newLimiter(6000, 1000),
+		budget: budget, now: func() time.Time { return now }})
+	t.Cleanup(srv.Close)
+	for i := 0; i < 50; i++ {
+		postStats(t, srv.URL, site, `{"c":{"visit":1,"view:cards":500}}`)
+	}
+	d := getStats(t, srv.URL)["2026-12-09"]
+	if d["visit"] != int64(kindDaily.perIPDay) || d["view:cards"] != int64(kindView.perIPDay) {
+		t.Fatalf("one client went over its daily caps: %v", d)
+	}
+	now = now.Add(24 * time.Hour) // a new day resets the caps
+	postStats(t, srv.URL, site, `{"c":{"visit":1}}`)
+	if d := getStats(t, srv.URL)["2026-12-10"]; d["visit"] != 1 {
+		t.Fatalf("next day: %v", d)
 	}
 }
 

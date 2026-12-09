@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -113,10 +112,7 @@ func (h *hub) leave(c *client, topic string) {
 
 // ServeHTTP upgrades the connection to WebSocket and serves the client.
 func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		ip = r.RemoteAddr
-	}
+	ip := clientIP(r) // IPv6 is counted by /64
 	if !h.register(ip) {
 		http.Error(w, "too many connections", http.StatusServiceUnavailable)
 		return
