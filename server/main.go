@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/signal"
@@ -45,6 +46,7 @@ func main() {
 		dbPath  = flag.String("db", filepath.Join(stateDir, "data.db"), "SQLite database of encrypted progress copies")
 		maxBlob = flag.Int("max-blobs", 100000, "maximum number of stored copies")
 		maxMB   = flag.Int64("max-db-mb", 1024, "maximum total size of stored copies, MB")
+		relay   = flag.String("relay", "http://127.0.0.1:24680", "Cyber World relay to forward /relay/ to (empty: off)")
 		keep    = flag.Int("keep-days", 365, "delete copies not updated for this many days")
 	)
 	flag.Parse()
@@ -61,6 +63,22 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/blob/", &blobAPI{st: st, allow: allow, lim: newLimiter(ratePerMin, rateBurst), creates: newPerDay[int](createTrackedKeys)})
 	mux.Handle("/v1/stats", &statsAPI{st: st, allow: allow, lim: newLimiter(ratePerMin, rateBurst), budget: newStatsBudget(), now: time.Now})
+	// Cyber World co-op relay (a separate service on loopback) shares this host's
+	// certificate: /relay/... is forwarded to it with the prefix stripped.
+	// WebSocket upgrades pass through; X-Forwarded-For carries the walker's address.
+	if *relay != "" {
+		target, err := url.Parse(*relay)
+		if err != nil {
+			log.Fatalf("relay: %v", err)
+		}
+		mux.Handle("/relay/", http.StripPrefix("/relay", &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(target)
+				pr.SetXForwarded()
+				pr.Out.Host = pr.In.Host
+			},
+		}))
+	}
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		conns, rooms := h.stats()
 		blobs, _ := st.count(r.Context())
