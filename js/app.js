@@ -69,6 +69,7 @@
     { id: "adjectives", name: "Прилагательные" },
     { id: "words", name: "Наречия, связки, числа" },
     { id: "phrases", name: "Фразы" },
+    { id: "collocations", name: "Словосочетания" },
   ];
   // Набор «Учебник»: слова из data-book.js (i.book — список тем учебника, где слово встречается)
   const inDeck = (i, deck) => deck === "all" || (deck === "book" ? !!i.book : i.kind === deck);
@@ -275,6 +276,7 @@
       </div>
       <div class="grid">
         <a class="card tile" href="#cards"><div class="ico">🃏</div><h3>Карточки</h3><p>${due ? due + " к повторению · " : ""}интервальное повторение слов, глаголов и фраз</p></a>
+        <a class="card tile" href="#cards/colloc"><div class="ico">🔗</div><h3>Словосочетания</h3><p>${items("collocations").length} сочетаний вроде «παίρνω απόφαση», «κάνω μπάνιο» — с примером в предложении</p></a>
         <a class="card tile" href="#cards/book"><div class="ico">📖</div><h3>Учебник Ελληνικά Α΄</h3><p>${items("book").length} слов и фраз по ${BOOK_TOPICS.length} темам учебника — в карточках идут первыми</p></a>
         <a class="card tile" href="#verbs"><div class="ico">🔁</div><h3>Спряжение</h3><p>${verbs} глаголов, времена: ${GR.TENSES.filter((x) => lvlOk(x.lvl)).map((x) => x.gr.split(" ")[0]).join(", ")}</p></a>
         <a class="card tile" href="#spelling/dictation"><div class="ico">🎧</div><h3>Диктант</h3><p>Слушайте и пишите по-гречески</p></a>
@@ -372,13 +374,23 @@
   function wordEntryHTML(it, token) {
     const base = it.kind === "nouns" ? it.word : it.word || it.gr;
     const isForm = token && formKey(token) !== formKey(base) && !it.gr.split("/").some((a) => formKey(a.split(" ").pop()) === formKey(token));
-    const kindName = { nouns: "существительное", adjectives: "прилагательное", words: "служебное слово / наречие" }[it.kind] || "";
+    const kindName = { nouns: "существительное", adjectives: "прилагательное", words: "служебное слово / наречие", collocations: "словосочетание" }[it.kind] || "";
     return `<div class="dict-entry card" style="padding:16px">
       <div class="row"><span class="gr" style="font-size:1.5rem">${grHTML(it)}</span><button class="speak sm" data-say="${esc(it.gr)}">🔊</button>
         ${bookBadge(it)}${it.ex ? `<span class="badge ex">ΚΕΓ</span>` : ""}<span class="badge ${it.lvl}">${it.lvl}</span></div>
       <p style="margin:6px 0 0;font-size:1.1rem">${esc(it.ru)}</p>
       <p class="muted" style="margin:4px 0 0;font-size:14px">${kindName}${it.kind === "nouns" ? " · " + (it.gender ? GENDER_NAME[it.gender] : "множественное число") : ""} · ${esc(it.topic)}
         ${isForm ? `<br>«${esc(token)}» — форма этого слова` : ""}</p></div>`;
+  }
+  // словосочетания, где встречается слово (по начальной форме или по самой форме)
+  let COLLOC_TOKENS = null;
+  function collocHTML(keys) {
+    if (!COLLOC_TOKENS) COLLOC_TOKENS = ALL.filter((i) => i.kind === "collocations").map((it) => ({ it, toks: it.gr.split(/\s+/).map(formKey) }));
+    const found = COLLOC_TOKENS.filter((c) => lvlOk(c.it.lvl) && c.toks.some((t) => keys.has(t))).map((c) => c.it);
+    if (!found.length) return "";
+    return `<div class="card" style="padding:14px"><h3 style="margin:0 0 8px">Словосочетания</h3><table class="ref">${found.slice(0, 15).map((it) =>
+      `<tr><td class="gr"><b>${esc(it.gr)}</b></td><td>${esc(it.ru)}</td><td><button class="speak sm" data-say="${esc(it.gr)}">🔊</button></td></tr>
+       ${it.sent ? `<tr><td colspan="3" class="muted" style="font-size:14px;padding-top:0"><span class="gr">${esc(it.sent)}</span> — ${esc(it.sentRu || "")}</td></tr>` : ""}`).join("")}</table></div>`;
   }
   function openDict(token, preferVerb) {
     const clean = String(token).replace(/^[«"(]+|[.,!;:?…»");]+$/g, "");
@@ -394,6 +406,7 @@
     const mo = morphHTML(keys);
     if (mo && !hits.length) body += mo;
     body += verbs.map((it) => verbEntryHTML(it, mk)).join("");
+    body += collocHTML(keys);
     if (mo && hits.length) body += mo;
     if (!body) body = `<div class="card empty" style="padding:24px">Слова «<span class="gr">${esc(clean)}</span>» пока нет в словаре сайта.<br>
       <button class="speak" data-say="${esc(clean)}">🔊</button></div>`;
@@ -481,6 +494,7 @@
   /* ================= Карточки ================= */
   views.cards = (root, sub) => {
     if (sub === "book") { UI.deck = "book"; UI.topic = ""; saveUI(); history.replaceState(null, "", "#cards"); }
+    if (sub === "colloc") { UI.deck = "collocations"; UI.topic = ""; saveUI(); history.replaceState(null, "", "#cards"); }
     const bar = h(`<div class="toolbar">
       <label>Набор <select id="deck">${DECKS.map((d) => `<option value="${d.id}">${d.name}</option>`).join("")}</select></label>
       <label id="topicWrap">Тема <select id="topic"></select></label>
@@ -559,7 +573,7 @@
       if (idx >= queue.length) return summary();
       flipped = false;
       const { it, dir } = queue[idx];
-      const multi = (it.kind === "phrases" || it.kind === "words") && /\s/.test(it.gr.trim());
+      const multi = (it.kind === "phrases" || it.kind === "words" || it.kind === "collocations") && /\s/.test(it.gr.trim());
       const grSide = multi
         ? `<div class="main gr phrase">${clickableGreek(it.gr)}</div><div class="sub" style="font-size:13px">нажмите на слово — откроется словарь</div>`
         : `<div class="main gr">${grHTML(it)}</div>`;
@@ -567,10 +581,14 @@
       const topicName = UI.deck === "book" && it.book ? (UI.topic || it.book[0]) : it.topic;
       const meta = `<div class="meta"><span>${esc(topicName)}</span><span>${bookBadge(it)}${it.ex ? `<span class="badge ex" title="Встречается в образцах экзаменов ΚΕΓ (${it.ex})">ΚΕΓ</span> ` : ""}<span class="badge ${it.lvl}">${it.lvl}</span></span></div>`;
       const speakBtn = `<button class="speak" data-say title="Произнести (S)">🔊</button>`;
-      const front = dir === "gr-ru" ? grSide + speakBtn : ruSide + `<div class="sub">как это по-гречески?</div>`;
+      // словосочетание: пример в предложении (по-русски — подсказка на лицевой стороне ru→gr)
+      const sentBox = it.sent ? `<div class="colloc-ex"><div class="gr">${clickableGreek(it.sent)} <button class="speak sm" data-say-sent title="Произнести пример">🔊</button></div>
+        <div class="muted">${esc(it.sentRu || "")}</div></div>` : "";
+      const sentHint = it.sentRu ? `<div class="colloc-ex"><div class="muted">${esc(it.sentRu)}</div></div>` : "";
+      const front = dir === "gr-ru" ? grSide + speakBtn : ruSide + sentHint + `<div class="sub">как это по-гречески?</div>`;
       const back = dir === "gr-ru"
-        ? ruSide + `<div class="sub gr">${multi ? clickableGreek(it.gr) : esc(it.gr.replace(/\//g, " / "))}</div>` + extras(it)
-        : grSide + extras(it) + speakBtn + `<div class="sub">${esc(it.ru)}</div>`;
+        ? ruSide + `<div class="sub gr">${multi ? clickableGreek(it.gr) : esc(it.gr.replace(/\//g, " / "))}</div>` + extras(it) + sentBox
+        : grSide + extras(it) + speakBtn + `<div class="sub">${esc(it.ru)}</div>` + sentBox;
       area.innerHTML = "";
       const pct = Math.round((idx / queue.length) * 100);
       area.appendChild(h(`<div>
@@ -584,11 +602,15 @@
           <button class="btn primary" data-flip>Показать ответ <kbd>пробел</kbd></button>
         </div></div>`));
       const card = $(".flash", area);
+      // длинная карточка (словосочетание с примером на телефоне) — растягиваем, чтобы текст не вылезал
+      const need = Math.max(...$$(".face", card).map((f) => { f.style.position = "static"; const hh = f.offsetHeight; f.style.position = ""; return hh; }));
+      if (need > card.offsetHeight) card.style.minHeight = need + "px";
       card.addEventListener("click", (e) => {
         const wbtn = e.target.closest("[data-word]");
         if (wbtn) { e.stopPropagation(); openDict(wbtn.dataset.word); return; }
         if (e.target.closest("[data-verbdict]")) { e.stopPropagation(); openDict(it.verb.v, it); return; }
         if (e.target.closest("[data-morphdict]")) { e.stopPropagation(); openDict(it.word || it.gr, it); return; }
+        if (e.target.closest("[data-say-sent]")) { e.stopPropagation(); speak(it.sent); return; }
         if (e.target.closest("[data-say]")) { e.stopPropagation(); speak(it.gr); return; }
         flip();
       });
