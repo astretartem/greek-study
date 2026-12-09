@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -16,9 +15,11 @@ import (
 )
 
 const (
-	maxBlobBytes = 1 << 20 // 1 MiB: a compressed copy of progress takes tens of KB
-	rateBurst    = 30      // requests per IP at once
-	ratePerMin   = 120     // requests per IP per minute on average
+	maxBlobBytes      = 256 << 10 // 256 KiB: a compressed copy of progress takes tens of KB
+	newBlobsPerIPDay  = 10        // new copies one client may create per day (one per pairing is normal)
+	createTrackedKeys = 50000     // clients tracked for the limit above
+	rateBurst         = 30        // requests per IP at once
+	ratePerMin        = 120       // requests per IP per minute on average
 )
 
 var blobID = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -28,6 +29,8 @@ var blobID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 //	GET    /v1/blob/{id}                                 -> 200 data, ETag: "version" | 404
 //	PUT    /v1/blob/{id}  Authorization: Bearer <token>  If-Match: "version" ("0" creates)
 //	                                                     -> 200 {"version":n} | 409 (ETag = current) | 403 | 413
+//	                                                        | 429 (too many new copies from this client today)
+//	                                                        | 507 (copy count or total size limit reached)
 //	DELETE /v1/blob/{id}  Authorization: Bearer <token>  -> 204 | 403 | 404
 //
 // id and token are derived on the device from the pairing secret (SHA-256), and the
@@ -36,6 +39,25 @@ type blobAPI struct {
 	st    *store
 	allow func(origin string) bool
 	lim   *limiter
+	// creates counts new copies per client per day; nil means no limit (tests).
+	creates *perDay[int]
+}
+
+// mayCreate is asked by the store only when a PUT would create a new copy.
+func (a *blobAPI) mayCreate(ip string) func() bool {
+	return func() bool {
+		if a.creates == nil {
+			return true
+		}
+		ok := false
+		a.creates.do(ip, func(n *int) {
+			if *n < newBlobsPerIPDay {
+				*n++
+				ok = true
+			}
+		})
+		return ok
+	}
 }
 
 func (a *blobAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +79,8 @@ func (a *blobAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if !a.lim.allow(clientIP(r)) {
+	ip := clientIP(r)
+	if !a.lim.allow(ip) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
@@ -104,13 +127,15 @@ func (a *blobAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "empty body", http.StatusBadRequest)
 			return
 		}
-		ver, err := a.st.put(ctx, id, token, ifVer, data)
+		ver, err := a.st.put(ctx, id, token, ifVer, data, a.mayCreate(ip))
 		switch {
 		case errors.Is(err, errConflict):
 			w.Header().Set("ETag", etag(ver))
 			http.Error(w, "version conflict", http.StatusConflict)
 		case errors.Is(err, errForbidden):
 			http.Error(w, "forbidden", http.StatusForbidden)
+		case errors.Is(err, errTooMany):
+			http.Error(w, "too many new copies today", http.StatusTooManyRequests)
 		case errors.Is(err, errFull):
 			http.Error(w, "storage full", http.StatusInsufficientStorage)
 		case err != nil:
@@ -164,14 +189,6 @@ func bearer(r *http.Request) ([]byte, bool) {
 	}
 	b, err := hex.DecodeString(t)
 	return b, err == nil
-}
-
-func clientIP(r *http.Request) string {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return ip
 }
 
 // limiter is a token bucket per IP. Entries idle for a while are dropped so memory does not grow.

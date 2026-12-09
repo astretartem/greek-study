@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -27,6 +28,46 @@ const (
 )
 
 var statKey = regexp.MustCompile(`^[a-z0-9_]{1,24}(:[a-z0-9_]{1,24})?$`)
+
+// The counters the site sends (js/app.js). Others are dropped, so made-up names never reach
+// the public totals. Each kind has two caps: how much one report may add (a report can carry
+// several days a device spent offline) and how much one client (an IPv4 address or an IPv6 /64)
+// may add per UTC day. A family or a school behind one address shares the second cap, so it is
+// generous; it is there so one script cannot turn the public page into any number it likes.
+type statKind struct{ perReport, perIPDay int }
+
+var (
+	kindDaily  = statKind{perReport: 7, perIPDay: 20}     // once per device per day
+	kindView   = statKind{perReport: 500, perIPDay: 2000} // a section opened
+	kindAnswer = statKind{perReport: 500, perIPDay: 5000} // an answer in an exercise
+)
+
+var statSections = []string{"home", "cards", "verbs", "spelling", "gender", "morph", "grammar", "stats", "site"}
+
+// statUse is what one client has added today, by counter index.
+type statUse [64]int16
+
+var statIndex, statKinds = func() (map[string]int, []statKind) {
+	idx := map[string]int{}
+	var kinds []statKind
+	add := func(k string, kind statKind) { idx[k] = len(kinds); kinds = append(kinds, kind) }
+	for _, k := range []string{"visit", "visit:new", "sync:on", "level:a2", "level:b1", "device:mobile", "device:desktop"} {
+		add(k, kindDaily)
+	}
+	for _, s := range statSections {
+		add("view:"+s, kindView)
+		add("ans:"+s, kindAnswer)
+		add("ok:"+s, kindAnswer)
+	}
+	if len(kinds) > len(statUse{}) {
+		panic("statUse is too small for the known counters")
+	}
+	return idx, kinds
+}()
+
+const statsTrackedIPs = 50000 // clients tracked per day for the per-client caps (~6 MB)
+
+func newStatsBudget() *perDay[statUse] { return newPerDay[statUse](statsTrackedIPs) }
 
 const statsSchema = `CREATE TABLE IF NOT EXISTS stats (
 	day TEXT    NOT NULL,
@@ -88,10 +129,45 @@ func (s *store) statsPrune(ctx context.Context, before string) error {
 }
 
 type statsAPI struct {
-	st    *store
-	allow func(origin string) bool
-	lim   *limiter
-	now   func() time.Time
+	st     *store
+	allow  func(origin string) bool
+	lim    *limiter
+	budget *perDay[statUse] // per-client daily caps; nil means none (tests)
+	now    func() time.Time
+}
+
+// accept keeps the known counters of a report, cut to the per-report and per-client caps.
+// "ok:x" (correct answers) is never more than "ans:x" in the same report.
+func (a *statsAPI) accept(ip string, c map[string]int) map[string]int {
+	out := make(map[string]int, len(c))
+	take := func(u *statUse) {
+		for k, v := range c {
+			i, known := statIndex[k]
+			if !known {
+				continue
+			}
+			kind := statKinds[i]
+			v = min(v, kind.perReport)
+			if rest, isOK := strings.CutPrefix(k, "ok:"); isOK {
+				v = min(v, c["ans:"+rest])
+			}
+			if u != nil {
+				v = min(v, kind.perIPDay-int(u[i]))
+				if v > 0 {
+					u[i] += int16(v)
+				}
+			}
+			if v > 0 {
+				out[k] = v
+			}
+		}
+	}
+	if a.budget == nil {
+		take(nil)
+	} else if !a.budget.do(ip, take) {
+		return nil // too many clients today: drop the report rather than grow the table
+	}
+	return out
 }
 
 func (a *statsAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +187,8 @@ func (a *statsAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if !a.lim.allow(clientIP(r)) {
+	ip := clientIP(r)
+	if !a.lim.allow(ip) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
@@ -142,9 +219,11 @@ func (a *statsAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := a.st.statsAdd(ctx, today.Format(time.DateOnly), rep.C); err != nil {
-			(&blobAPI{}).fail(w, err)
-			return
+		if add := a.accept(ip, rep.C); len(add) > 0 {
+			if err := a.st.statsAdd(ctx, today.Format(time.DateOnly), add); err != nil {
+				(&blobAPI{}).fail(w, err)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 
