@@ -175,6 +175,7 @@ input.gr-input.acc { border-color: var(--warn); background: var(--warn-soft); }
 .feedback .msg { font-weight: 700; font-size: 1.1rem; }
 .feedback .msg.ok { color: var(--ok); } .feedback .msg.bad { color: var(--bad); } .feedback .msg.acc { color: var(--warn); }
 .feedback .correct { font-family: var(--greek); font-size: 1.5rem; margin-top: 6px; }
+.feedback .translation { color: var(--muted, #9aa4b2); font-size: 1.05rem; margin-top: 2px; }
 mark { background: none; border-radius: 3px; }
 mark.miss { color: var(--bad); text-decoration: underline wavy; text-underline-offset: 4px; }
 mark.acc { color: var(--warn); background: var(--warn-soft); }
