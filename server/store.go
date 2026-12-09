@@ -53,6 +53,10 @@ func openStore(path string, maxBlobs int) (*store, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(statsSchema); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &store{db: db, maxBlobs: maxBlobs}, nil
 }
 

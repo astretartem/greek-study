@@ -5,6 +5,7 @@
 //  2. Encrypted progress copies (path /v1/blob/, SQLite): devices store their progress
 //     encrypted, so they can sync without being online at the same time. The server
 //     cannot read the data.
+//  3. Anonymous usage statistics (path /v1/stats): daily totals of counters only.
 //
 // No rooms, ids or IPs are written to the logs.
 //
@@ -57,6 +58,7 @@ func main() {
 	h := newHub(allow)
 	mux := http.NewServeMux()
 	mux.Handle("/v1/blob/", &blobAPI{st: st, allow: allow, lim: newLimiter(ratePerMin, rateBurst)})
+	mux.Handle("/v1/stats", &statsAPI{st: st, allow: allow, lim: newLimiter(ratePerMin, rateBurst), now: time.Now})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		conns, rooms := h.stats()
 		blobs, _ := st.count(r.Context())
@@ -148,6 +150,9 @@ func maintenance(ctx context.Context, st *store, backupDir string, maxAge time.D
 			log.Printf("prune: %v", err)
 		} else if n > 0 {
 			log.Printf("prune: removed %d stale copies", n)
+		}
+		if err := st.statsPrune(ctx, statsCutoff(time.Now())); err != nil {
+			log.Printf("stats prune: %v", err)
 		}
 		if err := st.backup(ctx, backupDir, 7); err != nil {
 			log.Printf("backup: %v", err)
