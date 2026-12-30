@@ -121,13 +121,13 @@ select, input[type=number] {
 .flash-wrap { perspective: 1400px; max-width: 620px; margin: 0 auto; }
 .flash {
   position: relative; min-height: 300px; cursor: pointer;
-  transform-style: preserve-3d; transition: transform .45s cubic-bezier(.2,.7,.2,1);
+  transform-style: preserve-3d; transition: transform .15s cubic-bezier(.2,.7,.2,1);
 }
 .flash.flipped { transform: rotateY(180deg); }
 .face {
   position: absolute; inset: 0; backface-visibility: hidden;
   display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
-  padding: 28px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; box-shadow: var(--shadow);
+  padding: 46px 28px 28px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; box-shadow: var(--shadow);
 }
 .face.back { transform: rotateY(180deg); }
 .face .main { font-size: 2.4rem; font-weight: 600; word-break: break-word; }
@@ -302,3 +302,14 @@ button.w:hover, button.w:focus-visible { background: var(--blue-soft); color: va
 
 .badge.book { background: #e8f5e9; color: #2e7d32; }
 @media (prefers-color-scheme: dark) { .badge.book { background: #1b3a24; color: #7fd68a; } }
+
+/* ---------- Слова во фразах ---------- */
+button.w.target { color: var(--blue); font-weight: 600; background: var(--blue-soft); border-bottom-style: solid; }
+.blank { display: inline-block; min-width: 2.4em; border-bottom: 2px solid var(--blue); color: var(--blue); }
+.gloss { margin-top: 16px; width: 100%; max-width: 460px; display: grid; gap: 6px; }
+.gloss > div:not(.tip) { display: flex; gap: 6px; align-items: center; }
+.gloss .g { flex: 1; font: inherit; color: var(--text); text-align: left; background: var(--surface-2); border: 1px solid transparent; border-radius: 10px; padding: 8px 12px; cursor: pointer; }
+.gloss .g.on { border-color: var(--bad); background: var(--bad-soft); color: var(--bad); }
+.gloss .tip { font-size: 13px; }
+.toolbar label { max-width: 100%; }
+.toolbar select { min-width: 0; max-width: 100%; }

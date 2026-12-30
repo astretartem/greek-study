@@ -17,8 +17,8 @@
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* приватный режим */ } },
   };
 
-  const S = Object.assign({ level: "A2", strict: true, latin: true, autoSpeak: false, rate: 0.9, newPerSession: 20, stats: true }, store.get("gr.settings", {}));
-  const UI = Object.assign({ deck: "all", topic: "", dir: "gr-ru", mode: "srs", spellTab: "dictation", spellDeck: "all", verbTab: "trainer", tenses: null, group: "all", examOnly: false }, store.get("gr.ui", {}));
+  const S = Object.assign({ level: "A2", strict: true, latin: true, autoSpeak: false, rate: 0.9, newPerSession: 20, stats: true, fast: true }, store.get("gr.settings", {}));
+  const UI = Object.assign({ deck: "all", topic: "", dir: "gr-ru", mode: "srs", spellTab: "dictation", spellDeck: "all", verbTab: "trainer", show: "phrases", tenses: null, group: "all", examOnly: false }, store.get("gr.ui", {}));
   let P = store.get("gr.progress", {});
   // Счётчики ответов хранятся отдельно для каждого устройства и при синхронизации складываются,
   // поэтому ответы, данные на двух устройствах в один день, не теряются.
@@ -107,6 +107,7 @@
     const t = BOOK_TYPE[v.p] || (v.p === "X" && /(άω|έω|ώω|ούω|αίω)$/.test(v.v) ? "Τύπος ΑΒ" : "");
     return GR.TYPE_NAMES[v.p] + (t ? ` · ${t}` : "");
   };
+  const BY_ID = new Map(ALL.map((i) => [i.id, i]));
   const REAL_WORDS = new Set(ALL.flatMap((i) => (i.kind === "nouns" ? i.gr.split("/").map((x) => x.split(" ").slice(1).join(" ")) : i.gr.split("/").map((x) => x.split(" ")[0]))));
   const GENDER_NAME = { м: "мужской род", ж: "женский род", ср: "средний род" };
   const GENDER_CLS = { м: "m", ж: "f", ср: "n" };
@@ -213,6 +214,7 @@
     const p = P[id] || { b: 0, r: 0, w: 0 };
     const now = Date.now();
     if (q === 0) { p.b = 1; p.due = now + 5 * 60e3; p.w++; }
+    else if (q === 3) { p.b = 5; p.due = now + INT[5] * DAY; p.r++; } // новое слово, которое уже знали
     else if (q === 1) { p.b = Math.max(1, p.b); p.due = now + Math.max(INT[p.b], 0.5) * DAY; p.r++; }
     else { p.b = Math.min(6, Math.max(2, p.b + 1)); p.due = now + INT[p.b] * DAY; p.r++; }
     p.last = now;
@@ -220,6 +222,25 @@
     syncSend({ t: "delta", P: { [id]: p } });
   }
   const isDue = (it) => P[it.id] && P[it.id].due <= Date.now();
+
+  /* ================= Автопереход после верного ответа ================= */
+  // Любое нажатие отменяет автопереход: можно спокойно дочитать или переслушать.
+  const FAST_MS = 700, FAST_MAX = 2000; // пауза; сколько ещё ждать, пока договорит озвучка
+  const touchOnly = window.matchMedia && matchMedia("(pointer: coarse)").matches;
+  let fastTimer = 0;
+  const stopFast = () => { clearTimeout(fastTimer); fastTimer = 0; };
+  function autoNext(ok, next, typing) {
+    stopFast();
+    // на телефоне смена поля ввода по таймеру может закрыть клавиатуру; там дальше ведёт её Enter
+    if (!ok || !S.fast || (typing && touchOnly)) return;
+    const t0 = Date.now();
+    const tick = () => {
+      if (hasTTS && speechSynthesis.speaking && Date.now() - t0 < FAST_MAX) { fastTimer = setTimeout(tick, 100); return; }
+      fastTimer = 0; next();
+    };
+    fastTimer = setTimeout(tick, FAST_MS);
+  }
+  ["pointerdown", "keydown", "wheel"].forEach((t) => document.addEventListener(t, stopFast, { capture: true, passive: true }));
 
   /* ================= Роутер ================= */
   const app = $("#app");
@@ -236,7 +257,7 @@
   const views = {};
   function route() {
     const [name, sub] = (location.hash.slice(1) || "home").split("/");
-    keyHandler = null;
+    keyHandler = null; stopFast();
     const dd = $("#dict"); if (dd && dd.open) dd.close();
     if (dlg.open) dlg.close();
     if (hasTTS) speechSynthesis.cancel();
@@ -259,14 +280,14 @@
   $("#settingsBtn").addEventListener("click", () => {
     const f = $("form", dlg);
     f.strict.checked = S.strict; f.latin.checked = S.latin; f.autoSpeak.checked = S.autoSpeak;
-    f.rate.value = S.rate; f.newPerSession.value = S.newPerSession; f.stats.checked = S.stats;
+    f.rate.value = S.rate; f.newPerSession.value = S.newPerSession; f.stats.checked = S.stats; f.fast.checked = S.fast;
     dlg.showModal();
   });
   dlg.addEventListener("close", () => {
     const f = $("form", dlg);
     S.strict = f.strict.checked; S.latin = f.latin.checked; S.autoSpeak = f.autoSpeak.checked;
     S.rate = Number(f.rate.value); S.newPerSession = Math.max(5, Number(f.newPerSession.value) || 20);
-    S.stats = f.stats.checked; if (!S.stats) STATS.clear();
+    S.fast = f.fast.checked; S.stats = f.stats.checked; if (!S.stats) STATS.clear();
     saveS();
   });
 
@@ -374,8 +395,79 @@
     return (FORM_INDEX = m);
   }
 
+  /* ================= Слово → фразы, где оно встречается ================= */
+  // SENTS: { gr, ru, ids: [id слов], tok: { id: [номера слов во фразе] } }; BY_WORD: id слова → фразы
+  const sentTokens = (s) => s.split(/([\s.,;:!?…«»()\/—–-]+)/);
+  const isWordTok = (t) => /[\u0370-\u03ff\u1f00-\u1fff]/.test(t);
+  // формы, которые без ударения совпадают с чужим словом: форма → слово, с которым её не связываем
+  const NOT_WORD = { η: ["ή"], πόσα: ["το ποσό"], πόσων: ["το ποσό"], μέτρα: ["μετράω", "το μετρό"], κάνεις: ["κανείς/κανένας"], ζώων: ["η ζωή"], πάρα: ["παρά"],
+    άλλα: ["αλλά"], ζεστή: ["η ζέστη"], ζεστές: ["η ζέστη"], ωμό: ["ο ώμος"], μόνοι: ["μονός -ή -ό"], πήγες: ["η πηγή"], φιλιά: ["η φιλία"], λεμονιά: ["το λεμόνι"],
+    ματιά: ["το μάτι"], φοράς: ["η φορά"], κρύα: ["το κρύο"] };
+  let SENTS = null, BY_WORD = null;
+  function sentIndex() {
+    if (BY_WORD) return BY_WORD;
+    const forms = formIndex();
+    // многословные единицы («πλυντήριο πιάτων»): совпадение по началу каждого слова подряд
+    const stem = (w) => { const k = formKey(w); return k.length > 6 ? k.slice(0, -3) : k.length > 4 ? k.slice(0, -2) : k; };
+    const multi = [];
+    ALL.forEach((it) => {
+      if (it.kind !== "nouns" && it.kind !== "words") return;
+      it.gr.split("/").forEach((alt) => {
+        let ws = alt.replace(/[;.…]/g, " ").trim().split(/\s+/);
+        if (it.kind === "nouns") ws = ws.slice(1);
+        if (ws.length > 1) multi.push({ it, ws: ws.map(it.kind === "nouns" ? stem : formKey), pre: it.kind === "nouns" });
+      });
+    });
+    const byGr = new Map();
+    // слово с уточнением («η κουζίνα (συσκευή)») само не связывается: какой смысл нужен, видно только из фразы
+    ALL.forEach((it) => [it.hint ? `${it.gr} (${it.hint})` : it.gr, it.hint ? "" : it.word].forEach((g) => { if (g && !byGr.has(g)) byGr.set(g, it); }));
+    const src = window.SENT_RAW.trim().split("\n").map((l) => l.split("|").map((x) => x.trim()))
+      .concat(ALL.filter((i) => i.sent).map((i) => [i.sent, i.sentRu, "", i]))
+      .concat(ALL.filter((i) => i.kind === "phrases").map((i) => [i.gr, i.ru, "", i]));
+    BY_WORD = new Map(); SENTS = [];
+    src.forEach(([gr, ru, fix, own]) => {
+      const parts = sentTokens(gr), tok = {};
+      const words = parts.map((t, i) => ({ t, i })).filter((x) => isWordTok(x.t));
+      const add = (it, i) => { const a = tok[it.id] || (tok[it.id] = []); if (i >= 0 && !a.includes(i)) a.push(i); };
+      words.forEach(({ t, i }) => {
+        const low = t.toLowerCase();
+        let c = (forms.get(formKey(t)) || []).filter((it) => !it.hint && !(NOT_WORD[low] || []).includes(it.gr));
+        // πότε / ποτέ, που / πού: если есть точное совпадение с начальной формой, берём только его
+        const exact = c.filter((it) => it.gr.toLowerCase().split("/").some((g) => g.split(" ").pop() === low || g.split(" ")[0] === low));
+        if (exact.length) c = exact;
+        c.forEach((it) => add(it, i));
+      });
+      const keys = words.map((x) => formKey(x.t));
+      multi.forEach((m) => {
+        for (let k = 0; k + m.ws.length <= keys.length; k++) {
+          if (m.ws.every((w, j) => (m.pre ? keys[k + j].startsWith(w) : keys[k + j] === w))) m.ws.forEach((_, j) => add(m.it, words[k + j].i));
+        }
+      });
+      (fix || "").split(";").map((x) => x.trim()).filter(Boolean).forEach((f) => {
+        const it = byGr.get(f.slice(1)); if (!it) { console.warn("Фразы: нет слова", f); return; }
+        if (f[0] === "-") { delete tok[it.id]; return; }
+        const st = stem(it.word || it.gr), w = words.find((x) => formKey(x.t).startsWith(st.slice(0, 5)));
+        if (!tok[it.id]) add(it, w ? w.i : -1);
+      });
+      if (own && !tok[own.id]) add(own, -1);
+      const s = { gr, ru, tok, ids: Object.keys(tok) };
+      SENTS.push(s);
+      s.ids.forEach((id) => { const a = BY_WORD.get(id); if (a) a.push(s); else BY_WORD.set(id, [s]); });
+    });
+    return BY_WORD;
+  }
+
   // для отладки в консоли: lookupForm("πήγαμε")
   window.lookupForm = (w) => (formIndex().get(formKey(w)) || []).map((i) => i.gr);
+
+  // пример-фраза со словом: для словаря и разбора ответов в упражнениях
+  function exampleHTML(it, speakable = true) {
+    const list = it && it.id && !["phrases", "collocations"].includes(it.kind) ? (sentIndex().get(it.id) || []).filter((s) => s.gr !== it.gr) : [];
+    if (!list.length) return "";
+    const s = rnd(list);
+    return `<p style="margin:10px 0 0"><span class="gr">${esc(s.gr)}</span>${speakable ? ` <button class="speak sm" data-say="${esc(s.gr)}">🔊</button>` : ""}<br><span class="muted" style="font-size:14px">${esc(s.ru)}</span></p>`;
+  }
+  window.sentIndex = () => { sentIndex(); return SENTS; };
 
   const dict = document.createElement("dialog");
   dict.id = "dict";
@@ -406,7 +498,7 @@
         ${bookBadge(it)}${it.ex ? `<span class="badge ex">ΚΕΓ</span>` : ""}<span class="badge ${it.lvl}">${it.lvl}</span></div>
       <p style="margin:6px 0 0;font-size:1.1rem">${esc(it.ru)}</p>
       <p class="muted" style="margin:4px 0 0;font-size:14px">${kindName}${it.kind === "nouns" ? " · " + (it.gender ? GENDER_NAME[it.gender] : "множественное число") : ""} · ${esc(it.topic)}
-        ${isForm ? `<br>«${esc(token)}» — форма этого слова` : ""}</p></div>`;
+        ${isForm ? `<br>«${esc(token)}» — форма этого слова` : ""}</p>${exampleHTML(it)}</div>`;
   }
   // словосочетания, где встречается слово (по начальной форме или по самой форме)
   let COLLOC_TOKENS = null;
@@ -444,6 +536,14 @@
   }
 
   /** Греческий текст, где каждое слово открывает словарь */
+  // hit — номера слов (как в sentIndex), которые выделить; blank — вместо них показать пропуск
+  function phraseHTML(sent, hit, blank) {
+    return sentTokens(sent.gr).map((t, i) => {
+      if (!isWordTok(t)) return esc(t);
+      if (hit.has(i)) return blank ? `<span class="blank">…</span>` : `<button class="w target" data-word="${esc(t)}">${esc(t)}</button>`;
+      return `<button class="w" data-word="${esc(t)}">${esc(t)}</button>`;
+    }).join("");
+  }
   function clickableGreek(text) {
     return String(text).split(/(\s+|\/)/).map((tok) => {
       if (!tok || /^\s+$/.test(tok) || tok === "/") return tok === "/" ? " / " : tok;
@@ -529,6 +629,9 @@
         <option value="ru-gr">Русский → греческий</option>
         <option value="mix">Вперемешку</option></select></label>
       <label class="chip ${UI.examOnly ? "on" : ""}" title="Слова, которые встречаются в образцах экзаменов ΚΕΓ"><input type="checkbox" id="exOnly" ${UI.examOnly ? "checked" : ""}>Только из экзаменов</label>
+      <label>Показ <select id="show">
+        <option value="phrases">Слова во фразах</option>
+        <option value="words">По одному слову</option></select></label>
       <label>Режим <select id="mode">
         <option value="srs">Интервальное повторение</option>
         <option value="all">Все подряд</option></select></label>
@@ -538,7 +641,7 @@
     root.appendChild(area);
 
     const deckSel = $("#deck", bar), topicSel = $("#topic", bar);
-    deckSel.value = UI.deck; $("#dir", bar).value = UI.dir; $("#mode", bar).value = UI.mode;
+    deckSel.value = UI.deck; $("#dir", bar).value = UI.dir; $("#mode", bar).value = UI.mode; $("#show", bar).value = UI.show;
     function fillTopics() {
       const topics = UI.deck === "book" ? BOOK_TOPICS.filter((t) => items("book", t).length) : [...new Set(items(UI.deck).map((i) => i.topic))];
       topicSel.innerHTML = `<option value="">Все темы</option>` + topics.map((t) => `<option>${esc(t)}</option>`).join("");
@@ -548,17 +651,27 @@
     }
     fillTopics();
     bar.addEventListener("change", (e) => {
-      UI.deck = deckSel.value; UI.dir = $("#dir", bar).value; UI.mode = $("#mode", bar).value;
+      UI.deck = deckSel.value; UI.dir = $("#dir", bar).value; UI.mode = $("#mode", bar).value; UI.show = $("#show", bar).value;
       UI.examOnly = $("#exOnly", bar).checked; $("#exOnly", bar).parentElement.classList.toggle("on", UI.examOnly);
       if (e.target === deckSel) UI.topic = ""; else UI.topic = topicSel.value;
       saveUI(); fillTopics(); start();
     });
 
-    let queue = [], idx = 0, flipped = false, tally = [0, 0, 0];
+    let queue = [], idx = 0, flipped = false, shownAt = 0, forgot = new Set(), tally = [0, 0, 0];
+    const textOf = (e) => (e.sent ? e.sent.gr : e.it.gr);
 
     function start(forceAll) {
       const pool = items(UI.deck, UI.topic, UI.examOnly);
       tally = [0, 0, 0]; idx = 0;
+      const dirOf = () => (UI.dir === "mix" ? (Math.random() < 0.5 ? "gr-ru" : "ru-gr") : UI.dir);
+      if (UI.show === "phrases") {
+        const all = UI.mode === "all" || forceAll;
+        const due = all ? pool : pool.filter(isDue);
+        const freshAll = all ? [] : pool.filter((i) => !P[i.id]);
+        const fresh = shuffle(freshAll.filter((i) => i.book)).concat(shuffle(freshAll.filter((i) => !i.book)));
+        queue = toPhrases(shuffle(due), Infinity).concat(toPhrases(fresh, S.newPerSession)).map((e) => ({ ...e, dir: dirOf() }));
+        return queue.length ? render() : emptyState(pool);
+      }
       if (UI.mode === "all" || forceAll) queue = shuffle(pool);
       else {
         const due = pool.filter(isDue).sort((a, b) => P[a.id].due - P[b.id].due);
@@ -566,9 +679,46 @@
         const fresh = shuffle(freshAll.filter((i) => i.book)).concat(shuffle(freshAll.filter((i) => !i.book))).slice(0, S.newPerSession);
         queue = shuffle(due).concat(fresh);
       }
-      queue = queue.map((it) => ({ it, dir: UI.dir === "mix" ? (Math.random() < 0.5 ? "gr-ru" : "ru-gr") : UI.dir }));
+      queue = queue.map((it) => ({ it, dir: dirOf() }));
       if (!queue.length) return emptyState(pool);
       render();
+    }
+
+    /* Раскладывает слова по фразам так, чтобы одна фраза учила сразу до трёх слов из списка
+       и ни одно слово не повторялось за сессию. Из равных берёт ту, что не показывали дольше всего. */
+    const MAX_TARGETS = 3;
+    const sentKey = (s) => { let n = 0; for (let i = 0; i < s.gr.length; i++) n = (n * 31 + s.gr.charCodeAt(i)) | 0; return (n >>> 0).toString(36); };
+    const wordKey = (it) => formKey(it.word || it.gr);
+    let seen = store.get("gr.seen", {});
+    function toPhrases(list, limit, avoid) {
+      const idx = sentIndex(), left = new Map(list.map((it) => [it.id, it])), out = [];
+      let taken = 0;
+      for (const it of list) {
+        if (taken >= limit) break;
+        if (!left.has(it.id)) continue;
+        let best = null, bestScore = -Infinity;
+        (idx.get(it.id) || []).forEach((s) => {
+          if (s === avoid) return;
+          const hard = s.ids.some((id) => { const x = BY_ID.get(id); return x && !lvlOk(x.lvl); });
+          const n = Math.min(MAX_TARGETS, s.ids.filter((id) => left.has(id)).length);
+          const score = n - (hard ? 5 : 0) - (seen[sentKey(s)] || 0) / 1e14 + Math.random() * 1e-3;
+          if (score > bestScore) { bestScore = score; best = s; }
+        });
+        if (!best && avoid) best = avoid;
+        if (!best) { left.delete(it.id); out.push({ it }); taken++; continue; }
+        // слово-двойник («ο γιατρός» и «ο γιατρός/η γιατρός») засчитывается вместе с основным и места не занимает
+        const targets = [it], keys = new Set([wordKey(it)]);
+        best.ids.forEach((id) => {
+          const x = left.get(id);
+          if (!x || x === it) return;
+          if (keys.has(wordKey(x))) { targets.push(x); return; }
+          if (keys.size < MAX_TARGETS) { keys.add(wordKey(x)); targets.push(x); }
+        });
+        targets.forEach((x) => left.delete(x.id));
+        taken += targets.length;
+        out.push({ it, sent: best, targets });
+      }
+      return out;
     }
 
     function emptyState(pool) {
@@ -598,7 +748,8 @@
     function render() {
       if (idx >= queue.length) return summary();
       flipped = false;
-      const { it, dir } = queue[idx];
+      const entry = queue[idx], { it, dir } = entry;
+      forgot = new Set();
       const multi = (it.kind === "phrases" || it.kind === "words" || it.kind === "collocations") && /\s/.test(it.gr.trim());
       const grSide = multi
         ? `<div class="main gr phrase">${clickableGreek(it.gr)}</div><div class="sub" style="font-size:13px">нажмите на слово — откроется словарь</div>`
@@ -611,14 +762,30 @@
       const sentBox = it.sent ? `<div class="colloc-ex"><div class="gr">${clickableGreek(it.sent)} <button class="speak sm" data-say-sent title="Произнести пример">🔊</button></div>
         <div class="muted">${esc(it.sentRu || "")}</div></div>` : "";
       const sentHint = it.sentRu ? `<div class="colloc-ex"><div class="muted">${esc(it.sentRu)}</div></div>` : "";
-      const front = dir === "gr-ru" ? grSide + speakBtn : ruSide + sentHint + `<div class="sub">как это по-гречески?</div>`;
-      const back = dir === "gr-ru"
+      let front = dir === "gr-ru" ? grSide + speakBtn : ruSide + sentHint + `<div class="sub">как это по-гречески?</div>`;
+      let back = dir === "gr-ru"
         ? ruSide + `<div class="sub gr">${multi ? clickableGreek(it.gr) : esc(it.gr.replace(/\//g, " / "))}</div>` + extras(it) + sentBox
         : grSide + extras(it) + speakBtn + `<div class="sub">${esc(it.ru)}</div>` + sentBox;
+      let state = P[it.id] ? "повторение (коробка " + P[it.id].b + ")" : "новая карточка";
+      if (entry.sent) {
+        const { sent, targets } = entry;
+        const hit = new Set(targets.flatMap((x) => sent.tok[x.id] || []).filter((i) => i >= 0));
+        const full = `<div class="main gr phrase">${phraseHTML(sent, hit)}</div>`;
+        const shown = targets.filter((x, i) => targets.findIndex((y) => wordKey(y) === wordKey(x)) === i && x.gr !== sent.gr);
+        const rows = shown.length ? `<div class="gloss">${shown.map((x) => `<div><button class="g" data-forgot="${esc(x.id)}" aria-pressed="false"><b class="gr">${grHTML(x)}</b> — ${esc(x.ru)}</button><button class="speak sm" data-info="${esc(x.id)}" title="Открыть в словаре" aria-label="Открыть в словаре">📖</button></div>`).join("")}
+          <div class="muted tip">нажмите на слово, которое не вспомнили</div></div>` : "";
+        front = dir === "gr-ru" ? full + speakBtn
+          : `<div class="main phrase">${esc(sent.ru)}</div>` + (hit.size && shown.length ? `<div class="sub gr">${phraseHTML(sent, hit, true)}</div>` : `<div class="sub">как это по-гречески?</div>`);
+        back = dir === "gr-ru" ? `<div class="main phrase">${esc(sent.ru)}</div><div class="sub gr">${phraseHTML(sent, hit)}</div>` + rows
+          : full + speakBtn + `<div class="sub">${esc(sent.ru)}</div>` + rows;
+        const nNew = targets.filter((x) => !P[x.id]).length, nOld = targets.length - nNew;
+        state = [nNew && `новых: ${nNew}`, nOld && `повторяем: ${nOld}`].filter(Boolean).join(" · ");
+      }
+      const isNew = (entry.targets || [it]).every((x) => !P[x.id]);
       area.innerHTML = "";
       const pct = Math.round((idx / queue.length) * 100);
       area.appendChild(h(`<div>
-        <div class="counter">${idx + 1} / ${queue.length} · ${P[it.id] ? "повторение (коробка " + P[it.id].b + ")" : "новая карточка"}</div>
+        <div class="counter">${idx + 1} / ${queue.length} · ${state}</div>
         <div class="progressbar"><i style="width:${pct}%"></i></div>
         <div class="flash-wrap"><div class="flash">
           <div class="face front">${meta}${front}</div>
@@ -626,22 +793,33 @@
         </div></div>
         <div class="grade" id="grade">
           <button class="btn primary" data-flip>Показать ответ <kbd>пробел</kbd></button>
+          <button class="btn ok" data-quick title="${isNew ? "Уже знали эти слова: следующий показ через " + INT[5] + " дней" : "Засчитать без переворота"}">${isNew ? "Давно знаю" : "Помню"} <kbd>4</kbd></button>
         </div></div>`));
       const card = $(".flash", area);
       // длинная карточка (словосочетание с примером на телефоне) — растягиваем, чтобы текст не вылезал
       const need = Math.max(...$$(".face", card).map((f) => { f.style.position = "static"; const hh = f.offsetHeight; f.style.position = ""; return hh; }));
       if (need > card.offsetHeight) card.style.minHeight = need + "px";
       card.addEventListener("click", (e) => {
+        const fb = e.target.closest("[data-forgot]");
+        if (fb) {
+          e.stopPropagation(); const id = fb.dataset.forgot, on = !forgot.has(id);
+          if (on) forgot.add(id); else forgot.delete(id);
+          fb.classList.toggle("on", on); fb.setAttribute("aria-pressed", on); return;
+        }
+        const info = e.target.closest("[data-info]");
+        if (info) { e.stopPropagation(); const x = BY_ID.get(info.dataset.info); openDict(x.verb ? x.verb.v : x.word || x.gr, x); return; }
         const wbtn = e.target.closest("[data-word]");
         if (wbtn) { e.stopPropagation(); openDict(wbtn.dataset.word); return; }
         if (e.target.closest("[data-verbdict]")) { e.stopPropagation(); openDict(it.verb.v, it); return; }
         if (e.target.closest("[data-morphdict]")) { e.stopPropagation(); openDict(it.word || it.gr, it); return; }
         if (e.target.closest("[data-say-sent]")) { e.stopPropagation(); speak(it.sent); return; }
-        if (e.target.closest("[data-say]")) { e.stopPropagation(); speak(it.gr); return; }
+        if (e.target.closest("[data-say]")) { e.stopPropagation(); speak(textOf(entry)); return; }
         flip();
       });
       $("[data-flip]", area).addEventListener("click", flip);
-      if (dir === "gr-ru" && S.autoSpeak) speak(it.gr);
+      $("[data-quick]", area).addEventListener("click", quick);
+      shownAt = Date.now();
+      if (dir === "gr-ru" && S.autoSpeak) speak(textOf(entry));
     }
 
     function flip() {
@@ -655,16 +833,33 @@
           <button class="btn warn" data-q="1">Трудно <kbd>2</kbd></button>
           <button class="btn ok" data-q="2">Знаю <kbd>3</kbd></button>`;
         $$("[data-q]", g).forEach((b) => b.addEventListener("click", () => grade(Number(b.dataset.q))));
-        if (queue[idx].dir === "ru-gr" && S.autoSpeak) speak(queue[idx].it.gr);
+        if (queue[idx].dir === "ru-gr" && S.autoSpeak) speak(textOf(queue[idx]));
       }
     }
 
+    // оценка с лицевой стороны, без переворота; защита от двойного нажатия по прошлой карточке
+    function quick() {
+      if (Date.now() - shownAt < 300) return;
+      grade(3);
+    }
+
+    // q: 0 не помню, 1 трудно, 2 знаю, 3 засчитать без переворота (новое слово «давно знаю», старое «помню»)
     function grade(q) {
-      const entry = queue[idx];
-      review(entry.it.id, q);
-      logAnswer(q > 0, "cards");
-      tally[q]++;
-      if (q === 0) queue.splice(Math.min(idx + 4, queue.length), 0, { ...entry });
+      const entry = queue[idx], targets = entry.targets || [entry.it], missed = [];
+      targets.forEach((x) => {
+        const mark = [...forgot].some((id) => wordKey(BY_ID.get(id)) === wordKey(x));
+        const g = q === 0 || mark ? 0 : q === 3 && P[x.id] ? 2 : q;
+        review(x.id, g);
+        logAnswer(g > 0, "cards");
+        tally[Math.min(g, 2)]++;
+        if (g === 0) missed.push(x);
+      });
+      if (entry.sent) { seen[sentKey(entry.sent)] = Date.now(); store.set("gr.seen", seen); }
+      // забытые слова вернутся через три карточки, по возможности в другой фразе
+      if (missed.length) {
+        const again = entry.sent ? toPhrases(missed, Infinity, entry.sent).map((e) => ({ ...e, dir: entry.dir })) : [{ ...entry }];
+        queue.splice(Math.min(idx + 4, queue.length), 0, ...again);
+      }
       idx++;
       render();
     }
@@ -684,7 +879,8 @@
       if (!queue.length || idx >= queue.length) return;
       if (e.key === " " || e.key === "Enter") { e.preventDefault(); flip(); }
       else if (flipped && ["1", "2", "3"].includes(e.key)) grade(Number(e.key) - 1);
-      else if (e.key.toLowerCase() === "s" || e.key.toLowerCase() === "ы") speak(queue[idx].it.gr);
+      else if (!flipped && e.key === "4" && !e.repeat) quick();
+      else if (e.key.toLowerCase() === "s" || e.key.toLowerCase() === "ы") speak(textOf(queue[idx]));
     };
     start();
   };
@@ -810,6 +1006,7 @@
         $("[data-check]", el).style.display = "none"; $("[data-skip]", el).style.display = "none";
         if (S.autoSpeak || !res.ok) speak(full);
         input.focus();
+        autoNext(res.ok && !res.accentOnly, next, true);
       }
       $("[data-check]", el).addEventListener("click", () => check());
       $("[data-skip]", el).addEventListener("click", () => check(true));
@@ -856,6 +1053,7 @@
         $("[data-check]", el).style.display = "none";
         $("[data-next]", el).textContent = "Следующий глагол ⏎";
         inputs[5].focus();
+        autoNext(good === 6 && !$(".acc", el), show, true);
       }
       $("[data-check]", el).addEventListener("click", check);
       $("[data-next]", el).addEventListener("click", () => show());
@@ -982,7 +1180,9 @@
     }
 
     function typing(p, dictation) {
-      const it = pickFrom(p);
+      // чаще даём слова, которые пора повторить: верный ответ здесь засчитывается и в карточках
+      const due = p.filter(isDue);
+      const it = pickFrom(due.length && Math.random() < 0.7 ? due : p);
       const noVoice = dictation && (!hasTTS || !voice);
       const el = h(`<div class="card ex">${scoreHTML()}
         ${dictation ? `<div class="label">Послушайте и напишите</div>
@@ -1019,12 +1219,13 @@
         input.readOnly = true;
         input.classList.add(res.ok && !res.accentOnly ? "ok" : res.accentOnly ? "acc" : "bad");
         $(".feedback", el).innerHTML = feedbackHTML(res, giveUp ? "" : input.value, it)
-          + `<p><span class="gr">${grHTML(it)}</span> — ${esc(it.ru)} <button class="speak sm" data-say="${esc(it.gr)}">🔊</button></p>
+          + `<p><span class="gr">${grHTML(it)}</span> — ${esc(it.ru)} <button class="speak sm" data-say="${esc(it.gr)}">🔊</button></p>${exampleHTML(it)}
           <button class="btn primary" data-next>Дальше <kbd>⏎</kbd></button>`;
         $("[data-next]", el).addEventListener("click", show);
         $("[data-check]", el).style.display = "none"; $("[data-skip]", el).style.display = "none";
         if (!dictation) speak(it.gr);
         input.focus();
+        autoNext(res.ok && !res.accentOnly && !res.noArticle, show, true);
       }
       $("[data-check]", el).addEventListener("click", () => check());
       $("[data-skip]", el).addEventListener("click", () => check(true));
@@ -1061,10 +1262,11 @@
         $(".feedback", el).innerHTML = `<div class="msg ${ok ? "ok" : "bad"}">${ok ? "Верно! ✓" : "Неверно"}</div>
           ${ok ? "" : `<div class="correct">${GR.diffHTML(o, correct)}</div>`}
           <div class="correct">${grHTML(it)} <button class="speak sm" data-say="${esc(it.gr)}">🔊</button></div>
-          <div class="translation">${esc(it.ru)}</div>
+          <div class="translation">${esc(it.ru)}</div>${exampleHTML(it)}
           <button class="btn primary" data-next style="margin-top:10px">Дальше <kbd>⏎</kbd></button>`;
         $("[data-next]", el).addEventListener("click", show);
         speak(it.gr);
+        autoNext(ok, show);
       }
       $$("[data-o]", el).forEach((b) => b.addEventListener("click", () => answer(b.dataset.o)));
       keyHandler = (e) => {
@@ -1092,10 +1294,11 @@
         if (!ok) b.classList.add("bad");
         $(".feedback", el).innerHTML = `<div class="msg ${ok ? "ok" : "bad"}">${ok ? "Верно! ✓" : "Неверно"}</div>
           <div class="correct">${grHTML(it)} <button class="speak sm" data-say="${esc(it.gr)}">🔊</button></div>
-          <div class="translation">${esc(it.ru)}</div>
+          <div class="translation">${esc(it.ru)}</div>${exampleHTML(it)}
           <button class="btn primary" data-next style="margin-top:10px">Дальше <kbd>⏎</kbd></button>`;
         $("[data-next]", el).addEventListener("click", show);
         speak(it.gr);
+        autoNext(ok, show);
       }));
       keyHandler = (e) => { if (done && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); show(); } };
     }
@@ -1120,10 +1323,11 @@
         $(".feedback", el).innerHTML = `<div class="msg ${ok ? "ok" : "bad"}">${ok ? "Верно! ✓" : "Неверно"}</div>
           <div class="correct">${grHTML(it)} <button class="speak sm" data-say="${esc(it.gr)}">🔊</button></div>
           <div class="translation">${esc(it.ru)}</div>
-          <p class="muted">${genderHint(it)}</p>
+          <p class="muted">${genderHint(it)}</p>${exampleHTML(it)}
           <button class="btn primary" data-next>Дальше <kbd>⏎</kbd></button>`;
         $("[data-next]", el).addEventListener("click", show);
         speak(it.gr);
+        autoNext(ok, show);
       }
       $$("[data-g]", el).forEach((b) => b.addEventListener("click", () => answer(b.dataset.g)));
       keyHandler = (e) => {
@@ -1217,6 +1421,7 @@
         });
         $(".feedback", el).innerHTML = `<div class="msg ${ok ? "ok" : "bad"}">${ok ? "Верно! ✓" : "Неверно"}</div>${onDone()}${nextBtn}`;
         $("[data-next]", el).addEventListener("click", show);
+        autoNext(ok, show);
       }
       $$("[data-o]", el).forEach((b) => b.addEventListener("click", () => answer(Number(b.dataset.o))));
       keyHandler = (e) => {
@@ -1291,6 +1496,7 @@
         $("[data-check]", el).style.display = "none"; $("[data-skip]", el).style.display = "none";
         speak(e.w);
         input.focus();
+        autoNext(res.ok && !res.accentOnly, show, true);
       }
       $("[data-check]", el).addEventListener("click", () => check());
       $("[data-skip]", el).addEventListener("click", () => check(true));
